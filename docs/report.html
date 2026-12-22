@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Báo cáo Bài tập lớn: Driver sbpipe</title>
+<style>
+  @page {
+    size: A4;
+    margin: 20mm 18mm 20mm 18mm;
+  }
+  body {
+    font-family: "DejaVu Serif", "Noto Serif", serif;
+    font-size: 12pt;
+    line-height: 1.42;
+    color: #111;
+    margin: 0;
+  }
+  h1, h2, h3 {
+    font-family: "DejaVu Sans", "Noto Sans", sans-serif;
+    color: #1a237e;
+    margin-top: 1.1em;
+    margin-bottom: 0.35em;
+    page-break-after: avoid;
+  }
+  h1 { font-size: 17pt; text-align: center; margin-top: 0; }
+  h2 { font-size: 13.5pt; border-bottom: 1px solid #c5cae9; padding-bottom: 2px; }
+  h3 { font-size: 12pt; color: #283593; }
+  p { margin: 0.35em 0; text-align: justify; }
+  ul, ol { margin: 0.3em 0 0.4em 1.3em; padding: 0; }
+  li { margin: 0.18em 0; }
+  code, pre {
+    font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+    font-size: 9.5pt;
+  }
+  h1 code, h2 code, h3 code { font-size: 0.92em; }
+  code {
+    background: #f3f4f6;
+    padding: 0 3px;
+    border-radius: 2px;
+  }
+  pre {
+    background: #f8f9fa;
+    border: 1px solid #d1d5db;
+    padding: 7px 9px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.28;
+    font-size: 8.5pt;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0.5em 0;
+    font-size: 9.5pt;
+  }
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  th, td {
+    border: 1px solid #888;
+    padding: 3.5px 5.5px;
+    vertical-align: top;
+    text-align: left;
+  }
+  h3 { break-after: avoid; page-break-after: avoid; }
+  th {
+    background: #e8eaf6;
+    font-family: "DejaVu Sans", "Noto Sans", sans-serif;
+    font-weight: bold;
+  }
+  .header-meta {
+    text-align: center;
+    font-size: 11pt;
+    margin-bottom: 12px;
+    border-bottom: 2px solid #1a237e;
+    padding-bottom: 8px;
+  }
+  .placeholder {
+    background: #fff8e1;
+    border: 1px dashed #f59e0b;
+    padding: 6px 9px;
+    margin: 6px 0;
+    font-size: 10.5pt;
+  }
+  .diagram {
+    text-align: center;
+    margin: 8px 0;
+    page-break-inside: avoid;
+  }
+  .page-break {
+    page-break-before: always;
+  }
+</style>
+</head>
+<body>
+
+<div class="header-meta">
+  <div><strong>ĐẠI HỌC QUỐC GIA HÀ NỘI — TRƯỜNG ĐẠI HỌC CÔNG NGHỆ</strong></div>
+  <div>Học phần: Lập trình điều khiển thiết bị (ELT3297) — Học kỳ I, 2026–2027</div>
+  <h1>BÁO CÁO BÀI TẬP LỚN: DRIVER <code>sbpipe</code></h1>
+  <div>Sinh viên thực hiện: <strong>Nguyễn Thế Hoàng Sơn — MSSV: 23020868</strong><br>Git repository: <code>https://github.com/Kay-Ji/finalLDD.git</code></div>
+</div>
+
+<h2>1. Nền tảng</h2>
+<p>Bài tập lớn được triển khai và kiểm thử trực tiếp trên máy ảo Ubuntu chạy nhiều CPU nhằm tái hiện đầy đủ các tình huống cạnh tranh đồng thời (race condition):</p>
+<table>
+  <tr><th>Thông số</th><th>Giá trị</th></tr>
+  <tr><td>Môi trường</td><td>Máy ảo VMware Virtual Platform (Ubuntu, x86-64)</td></tr>
+  <tr><td>Phiên bản kernel (<code>uname -r</code>)</td><td><code>7.0.0-48-generic</code> (<code>#48-Ubuntu SMP PREEMPT_DYNAMIC</code>)</td></tr>
+  <tr><td>Số CPU (<code>nproc</code>)</td><td>2 CPU (đáp ứng yêu cầu &gt; 1 CPU)</td></tr>
+  <tr><td>Thư mục kernel headers</td><td><code>/lib/modules/7.0.0-48-generic/build</code></td></tr>
+  <tr><td>Trình biên dịch kernel</td><td><code>x86_64-linux-gnu-gcc</code> (Ubuntu 15.2.0) — build 0 cảnh báo</td></tr>
+</table>
+<p><strong>Cách biên dịch và nạp module:</strong></p>
+<pre>make -C driver                            # Tạo sbpipe.ko và sbpipe_buggy.ko
+make -C tests                             # Biên dịch bộ kiểm thử test_sbpipe
+sudo insmod driver/sbpipe.ko capacity=4096 trace=0
+ls -l /dev/sbpipe0 /dev/sbpipe1           # Kiểm tra 2 device node tự động tạo
+sudo ./tests/run_tests.sh                 # Chạy toàn bộ bộ test (exit code 0 nếu đạt)
+sudo rmmod sbpipe                         # Gỡ module sạch</pre>
+
+<h2>2. Thiết kế</h2>
+<p>Driver <code>sbpipe.ko</code> phát triển từ <code>simplebuf.c</code>, đăng ký dynamic major với <code>alloc_chrdev_region()</code>, tạo class <code>/sys/class/sbpipe</code> và 2 device node độc lập <code>/dev/sbpipe0</code>, <code>/dev/sbpipe1</code>. Mỗi thiết bị được biểu diễn bởi một phần tử <code>struct sbpipe_dev</code> riêng biệt, không chia sẻ trạng thái với thiết bị còn lại.</p>
+
+<h3>2.1. Cấu trúc ring buffer và các bất biến</h3>
+<ul>
+  <li><code>buf</code>: vùng nhớ cấp phát động bằng <code>kvzalloc(capacity, GFP_KERNEL)</code> và giải phóng bằng <code>kvfree()</code>.</li>
+  <li><code>capacity</code>: tham số module kiểu <code>uint</code>, mặc định <code>4096</code>. Ràng buộc <code>64 ≤ capacity ≤ 16 MiB</code> nhằm đảm bảo mọi thao tác <code>write() ≤ 64 byte</code> luôn có thể lưu nguyên tử trong một lần.</li>
+  <li><code>head</code>, <code>tail</code>, <code>count</code>: lần lượt là vị trí đọc tiếp theo, vị trí ghi tiếp theo và số byte hợp lệ chưa đọc.</li>
+  <li><strong>Các bất biến (invariants) luôn đúng khi giữ <code>dev-&gt;lock</code>:</strong>
+    <ul>
+      <li><code>0 ≤ head &lt; capacity</code> và <code>0 ≤ tail &lt; capacity</code></li>
+      <li><code>0 ≤ count ≤ capacity</code></li>
+      <li><code>tail == (head + count) mod capacity</code></li>
+      <li>Số byte chỗ trống khả dụng: <code>free_space = capacity - count</code></li>
+    </ul>
+  </li>
+  <li>Thiết bị là luồng tuần tự (stream): <code>sbpipe_open()</code> gọi <code>stream_open(inode, file)</code> và không cài <code>.llseek</code>, khiến mọi lệnh <code>lseek()</code> trả về <code>-ESPIPE</code>.</li>
+</ul>
+
+<h3>2.2. Sơ đồ trạng thái của một thiết bị <code>sbpipe</code></h3>
+<div class="diagram">
+<svg width="650" height="225" viewBox="0 0 650 225" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#1a237e"/>
+    </marker>
+  </defs>
+  <rect x="18" y="25" width="165" height="62" rx="8" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.5"/>
+  <text x="100" y="48" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold">RỖNG (writers &gt; 0)</text>
+  <text x="100" y="65" text-anchor="middle" font-family="DejaVu Sans Mono" font-size="9.5">count == 0, writers &gt; 0</text>
+  <text x="100" y="80" text-anchor="middle" font-family="DejaVu Sans" font-size="9">read: ngủ/EAGAIN | poll: OUT</text>
+
+  <rect x="242" y="25" width="165" height="62" rx="8" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.5"/>
+  <text x="324" y="48" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold">CÓ DỮ LIỆU</text>
+  <text x="324" y="65" text-anchor="middle" font-family="DejaVu Sans Mono" font-size="9.5">0 &lt; count &lt; capacity</text>
+  <text x="324" y="80" text-anchor="middle" font-family="DejaVu Sans" font-size="9">read/write OK | poll: IN|OUT</text>
+
+  <rect x="466" y="25" width="165" height="62" rx="8" fill="#fff3e0" stroke="#ef6c00" stroke-width="1.5"/>
+  <text x="548" y="48" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold">ĐẦY</text>
+  <text x="548" y="65" text-anchor="middle" font-family="DejaVu Sans Mono" font-size="9.5">count == capacity</text>
+  <text x="548" y="80" text-anchor="middle" font-family="DejaVu Sans" font-size="9">write: ngủ/EAGAIN | poll: IN</text>
+
+  <rect x="18" y="145" width="195" height="60" rx="8" fill="#fce4ec" stroke="#c2185b" stroke-width="1.5"/>
+  <text x="115" y="168" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold">EOF (không còn writer)</text>
+  <text x="115" y="185" text-anchor="middle" font-family="DejaVu Sans Mono" font-size="9.5">count == 0, writers == 0</text>
+  <text x="115" y="198" text-anchor="middle" font-family="DejaVu Sans" font-size="9">read → 0 | poll: IN|HUP|OUT</text>
+
+  <line x1="183" y1="45" x2="240" y2="45" stroke="#1a237e" stroke-width="1.4" marker-end="url(#arr)"/>
+  <text x="211" y="38" text-anchor="middle" font-family="DejaVu Sans" font-size="8.5">write()</text>
+  <line x1="242" y1="68" x2="185" y2="68" stroke="#1a237e" stroke-width="1.4" marker-end="url(#arr)"/>
+  <text x="211" y="81" text-anchor="middle" font-family="DejaVu Sans" font-size="8.5">read hết</text>
+
+  <line x1="407" y1="45" x2="464" y2="45" stroke="#1a237e" stroke-width="1.4" marker-end="url(#arr)"/>
+  <text x="435" y="38" text-anchor="middle" font-family="DejaVu Sans" font-size="8.5">write đầy</text>
+  <line x1="466" y1="68" x2="409" y2="68" stroke="#1a237e" stroke-width="1.4" marker-end="url(#arr)"/>
+  <text x="435" y="81" text-anchor="middle" font-family="DejaVu Sans" font-size="8.5">read()</text>
+
+  <line x1="80" y1="87" x2="80" y2="143" stroke="#1a237e" stroke-width="1.4" marker-end="url(#arr)"/>
+  <text x="42" y="118" text-anchor="middle" font-family="DejaVu Sans" font-size="8.2">release writer</text>
+  <line x1="130" y1="145" x2="130" y2="89" stroke="#1a237e" stroke-width="1.4" marker-end="url(#arr)"/>
+  <text x="167" y="118" text-anchor="middle" font-family="DejaVu Sans" font-size="8.2">open writer</text>
+  <path d="M 324 87 L 324 175 L 215 175" fill="none" stroke="#1a237e" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arr)"/>
+  <text x="390" y="168" font-family="DejaVu Sans" font-size="8.2">writers==0 &amp;&amp; đọc cạn dữ liệu</text>
+</svg>
+</div>
+
+<h2>3. Xử lý đồng thời</h2>
+<h3>3.1. Bảng biến dùng chung và cơ chế bảo vệ</h3>
+<table>
+  <tr><th>Biến dùng chung (trong <code>sbpipe_dev</code>)</th><th>Lock bảo vệ</th><th>Ghi chú truy cập</th></tr>
+  <tr><td><code>buf</code> (nội dung logic trong <code>[head, head+count)</code>)</td><td><code>dev-&gt;lock</code> (<code>struct mutex</code>)</td><td>Chỉ đọc/ghi khi giữ mutex; cập nhật chỉ số sau khi copy thành công</td></tr>
+  <tr><td><code>head</code>, <code>tail</code></td><td><code>dev-&gt;lock</code> (<code>struct mutex</code>)</td><td>Luôn giữ modulo <code>capacity</code></td></tr>
+  <tr><td><code>count</code></td><td><code>dev-&gt;lock</code> (<code>struct mutex</code>)</td><td>Dùng <code>WRITE_ONCE</code>/<code>READ_ONCE</code> khi kiểm tra điều kiện wait queue ngoài lock</td></tr>
+  <tr><td><code>readers</code>, <code>writers</code></td><td><code>dev-&gt;lock</code> (<code>struct mutex</code>)</td><td>Dùng <code>mutex_lock()</code> không ngắt trong <code>open/release</code> để tránh rò rỉ refcount</td></tr>
+  <tr><td><code>readq</code>, <code>writeq</code></td><td>Nội tại <code>wait_queue_head_t</code></td><td>Đăng ký qua <code>poll_wait()</code> / <code>wait_event_interruptible()</code></td></tr>
+  <tr><td><code>base_dev</code>, <code>sb_class</code>, <code>capacity</code></td><td>Bất biến sau <code>init()</code></td><td>Chỉ gán trong <code>sbpipe_init()</code> trước khi công bố device node</td></tr>
+</table>
+
+<h3>3.2. Lý do chọn <code>struct mutex</code></h3>
+<ul>
+  <li>Mọi thao tác truy cập thiết bị đều chạy trong process context (<code>open</code>, <code>release</code>, <code>read</code>, <code>write</code>, <code>poll</code>), không có interrupt handler.</li>
+  <li><code>copy_to_user()</code> và <code>copy_from_user()</code> có thể gây page fault và ngủ; việc giữ <code>spinlock</code> khi gọi chúng là bất hợp lệ, trong khi <code>struct mutex</code> cho phép ngủ an toàn.</li>
+  <li>Sử dụng một mutex trên từng thiết bị giúp hai thiết bị <code>/dev/sbpipe0</code> và <code>/dev/sbpipe1</code> chạy song song hoàn toàn mà không tranh chấp lock.</li>
+  <li>Khi lỗi <code>-EFAULT</code> xảy ra, <code>head</code>/<code>tail</code>/<code>count</code> chưa hề bị sửa nên nội dung logic của ring buffer giữ nguyên 100%, không cần cấp phát buffer trung gian.</li>
+</ul>
+
+<h3>3.3. Trình tự ngủ và đánh thức (tránh deadlock và lost wakeup)</h3>
+<ol>
+  <li><strong>Reader (<code>sbpipe_read</code>):</strong> khóa <code>mutex_lock_interruptible(&amp;dev-&gt;lock)</code>. Trong vòng lặp <code>while (READ_ONCE(dev-&gt;count) == 0)</code>: nếu <code>writers == 0</code> → mở khóa trả <code>0</code> (EOF); nếu <code>O_NONBLOCK</code> → mở khóa trả <code>-EAGAIN</code>; ngược lại <strong>mở khóa <code>dev-&gt;lock</code> trước</strong> rồi mới gọi <code>wait_event_interruptible(dev-&gt;readq, sbpipe_can_read(dev))</code>. Khi tỉnh dậy (không bị signal), khóa lại mutex và <strong>kiểm tra lại điều kiện</strong> trong vòng <code>while</code>. Sau khi copy ra user thành công, giảm <code>count</code> bằng <code>WRITE_ONCE</code>, mở khóa rồi mới gọi <code>wake_up_interruptible(&amp;dev-&gt;writeq)</code>.</li>
+  <li><strong>Writer (<code>sbpipe_write</code>):</strong> xác định <code>need = (count &lt;= 64) ? count : 1</code>. Trong vòng lặp <code>for (;;)</code>, nếu <code>capacity - count &lt; need</code>: kiểm tra <code>O_NONBLOCK</code>; ngược lại <strong>mở khóa <code>dev-&gt;lock</code></strong>, gọi <code>wait_event_interruptible(dev-&gt;writeq, sbpipe_can_write(dev, need))</code>, rồi khóa lại và <strong>kiểm tra lại chỗ trống</strong>. Khi đủ <code>need</code>, copy tối đa <code>n = min(count, free_space)</code> byte (nếu <code>count ≤ 64</code> thì luôn <code>n == count</code>, đảm bảo nguyên tử). Sau khi copy thành công, cập nhật <code>tail</code> và <code>WRITE_ONCE(dev-&gt;count, ...)</code>, mở khóa rồi gọi <code>wake_up_interruptible(&amp;dev-&gt;readq)</code>.</li>
+  <li><strong>Writer cuối cùng đóng (<code>sbpipe_release</code>):</strong> giảm <code>writers</code> dưới lock; nếu về <code>0</code>, mở khóa và gọi <code>wake_up_interruptible(&amp;dev-&gt;readq)</code> để đánh thức mọi reader đang ngủ trả EOF.</li>
+  <li><strong>Vì sao không mất tín hiệu đánh thức (lost wakeup)?</strong> <code>wait_event_interruptible()</code> thêm tiến trình vào wait queue (dưới spinlock nội tại của <code>wait_queue_head_t</code> kèm memory barrier) trước khi đánh giá lại điều kiện bằng <code>READ_ONCE</code>. Phía đánh thức thực hiện <code>WRITE_ONCE</code> trước <code>mutex_unlock()</code> và gọi <code>wake_up_interruptible()</code> (cũng giữ spinlock nội tại của wait queue), do đó không thể xảy ra trường hợp điều kiện đổi sau lần kiểm tra cuối mà không đánh thức tiến trình.</li>
+</ol>
+
+<h2>4. Thiết kế kiểm thử</h2>
+<p>Bộ kiểm thử gồm chương trình C đa luồng <code>tests/test_sbpipe.c</code> (dùng <code>pthreads</code>, CRC32) và một script duy nhất <code>tests/run_tests.sh</code> trả mã thoát <code>0</code> khi tất cả đều đạt.</p>
+<table>
+  <tr><th>Mã</th><th>Yêu cầu đặc tả</th><th>Điều kiện ban đầu &amp; các bước chính</th><th>Kết quả mong đợi / Tiêu chí đạt</th></tr>
+  <tr><td>TC-01</td><td>Cấu trúc 1–2 (2 thiết bị)</td><td>Nạp <code>sbpipe.ko</code>; <code>stat()</code> và mở <code>/dev/sbpipe0</code>, <code>/dev/sbpipe1</code>.</td><td>Đều là char dev, cùng major, minor liên tiếp, mở/đóng OK.</td></tr>
+  <tr><td>TC-02</td><td>Cấu trúc 3 (cô lập thiết bị)</td><td>Ghi dữ liệu vào <code>dev0</code>; <code>poll(dev1, 150ms)</code>; ghi/đọc riêng trên <code>dev1</code>.</td><td><code>dev1</code> không đọc được; dữ liệu 2 thiết bị khớp độc lập.</td></tr>
+  <tr><td>TC-03</td><td>Cấu trúc 4 (<code>stream_open</code>)</td><td>Gọi <code>lseek()</code> với <code>SEEK_SET/CUR/END</code> trên cả 2 thiết bị.</td><td>Đều trả <code>-1</code>, <code>errno == ESPIPE</code>.</td></tr>
+  <tr><td>TC-04</td><td><code>read()</code> có dữ liệu (FIFO)</td><td>Ghi 70% cap → đọc 50% → ghi 60% (ép wrap-around) → đọc hết.</td><td>Đúng thứ tự byte; lần đọc kế trả <code>EAGAIN</code>.</td></tr>
+  <tr><td>TC-05</td><td><code>read()</code> rỗng + còn writer</td><td>Reader gọi <code>read()</code> chặn; writer ngủ 200ms rồi ghi.</td><td>Reader chặn ≥ 150ms và nhận đúng chuỗi đã ghi.</td></tr>
+  <tr><td>TC-06</td><td><code>read()</code> rỗng + hết writer</td><td>(A) Không writer; (B) writer ghi rồi đóng; (C) reader ngủ, writer đóng sau 200ms.</td><td>(A)(C) trả <code>0</code>; (B) đọc hết dữ liệu rồi trả <code>0</code>.</td></tr>
+  <tr><td>TC-07</td><td><code>write()</code> còn chỗ trống</td><td>Lấp buffer còn 32B trống; ghi 128B (&gt;64B).</td><td>Trả đúng <code>32</code>; đọc toàn bộ khớp prefix.</td></tr>
+  <tr><td>TC-08</td><td><code>write()</code> buffer đầy</td><td>Lấp đầy <code>capacity</code>; reader ngủ 200ms rồi đọc 64B; writer ghi 64B.</td><td>Writer chặn ≥ 150ms, trả <code>64</code>, dữ liệu cuối khớp.</td></tr>
+  <tr><td>TC-09</td><td><code>write() ≤ 64B</code> nguyên tử</td><td>4 luồng ghi 2000 gói 16..64B (magic + CRC32) cùng lúc; 1 reader đọc kích thước lẻ (17, 33, 64, 45).</td><td>Nhận đủ 8000/8000 gói hợp lệ, không trộn, không lặp, không sót.</td></tr>
+  <tr><td>TC-10</td><td><code>O_NONBLOCK</code></td><td>Mở <code>O_NONBLOCK</code>; đọc khi rỗng, lấp đầy rồi ghi.</td><td>Cả hai trả <code>-1</code>, <code>errno == EAGAIN</code>.</td></tr>
+  <tr><td>TC-11</td><td>Signal (<code>-ERESTARTSYS</code>)</td><td>(A)(B) <code>read/write</code> chặn + <code>SIGUSR1</code> không <code>SA_RESTART</code>; (C) có <code>SA_RESTART</code>.</td><td>(A)(B) trả <code>-1/EINTR</code>; (C) tự restart và nhận <code>RESTART_OK</code>.</td></tr>
+  <tr><td>TC-12</td><td>Con trỏ user sai (<code>-EFAULT</code>)</td><td>Ghi sẵn <code>ABCDEFGH</code>; thử <code>read/write</code> với <code>NULL</code>, <code>0x1</code>, và vùng <code>mmap</code> cắt trang <code>PROT_NONE</code>.</td><td>Đều trả <code>-1/EFAULT</code>; đọc lại đúng <code>ABCDEFGH</code> rồi <code>EAGAIN</code>.</td></tr>
+  <tr><td>TC-13</td><td><code>poll()</code></td><td>Kiểm tra các trạng thái rỗng, có dữ liệu, đầy, ngủ đánh thức <code>POLLIN</code>/<code>POLLOUT</code>, EOF.</td><td>Đúng mặt nạ bit từng trạng thái, không treo khi EOF.</td></tr>
+  <tr><td>TC-14</td><td><code>rmmod</code></td><td>Giữ mở <code>/dev/sbpipe0</code> rồi <code>rmmod</code>; đóng rồi <code>rmmod</code> lại.</td><td>Lần đầu bị từ chối; lần sau gỡ sạch, mất 2 node.</td></tr>
+  <tr><td>TC-15</td><td>Stress đa luồng (≥4W/4R, ≥60s)</td><td>4 luồng ghi + 4 luồng đọc trong 60s, gói 64B có magic, <code>writer_id</code>, <code>seq</code>, CRC32, kiểm tra bằng bitset.</td><td><code>missing=0, dup=0, bad_len=0, bad_magic=0, bad_crc=0</code>, tổng byte ghi = đọc.</td></tr>
+  <tr><td>TC-16</td><td><code>capacity=64</code> &amp; <code>dmesg</code> sạch</td><td>Chạy lại toàn bộ test ở <code>capacity=64</code>; quét <code>dmesg</code> tìm lỗi kernel.</td><td>Đạt hết; không có <code>oops/BUG/WARNING/Call Trace</code>.</td></tr>
+  <tr><td>TC-17</td><td>Fault injection</td><td>Chạy <code>atomic64</code> và <code>stress</code> trên <code>sbpipe_buggy.ko</code> (bỏ mutex).</td><td>Phải có ít nhất 1 test thất bại (phát hiện lỗi thật).</td></tr>
+</table>
+
+<h3 class="page-break">Bảng đối chiếu yêu cầu đặc tả và test case</h3>
+<table>
+  <tr><th>Mục đặc tả (<code>final.pdf</code>)</th><th>Yêu cầu bắt buộc</th><th>Test case kiểm tra</th></tr>
+  <tr><td>Cấu trúc 1–2</td><td>Module <code>sbpipe.ko</code>, 2 node <code>/dev/sbpipe0</code>, <code>/dev/sbpipe1</code> (dynamic major, cdev, class)</td><td>TC-01</td></tr>
+  <tr><td>Cấu trúc 3</td><td>Ring buffer, lock và wait queue độc lập giữa 2 thiết bị</td><td>TC-02, TC-16a</td></tr>
+  <tr><td>Cấu trúc 4</td><td>Luồng tuần tự: <code>stream_open()</code>, <code>lseek()</code> trả <code>ESPIPE</code></td><td>TC-03</td></tr>
+  <tr><td>Hành vi <code>read()</code></td><td>Có dữ liệu: trả FIFO, tối đa số byte yêu cầu và xóa khỏi buffer</td><td>TC-04</td></tr>
+  <tr><td>Hành vi <code>read()</code></td><td>Buffer rỗng, còn writer: ngủ đến khi có dữ liệu</td><td>TC-05</td></tr>
+  <tr><td>Hành vi <code>read()</code></td><td>Buffer rỗng, hết writer: trả <code>0</code> (EOF)</td><td>TC-06</td></tr>
+  <tr><td>Hành vi <code>write()</code></td><td>Còn chỗ trống: ghi tối đa số byte có thể và trả về số byte đã ghi</td><td>TC-07</td></tr>
+  <tr><td>Hành vi <code>write()</code></td><td>Buffer đầy: ngủ đến khi reader giải phóng chỗ</td><td>TC-08</td></tr>
+  <tr><td>Hành vi <code>write()</code></td><td>Ghi ≤ 64 byte: lưu nguyên tử một lần, không xen kẽ với writer khác</td><td>TC-09, TC-15</td></tr>
+  <tr><td>Hành vi <code>O_NONBLOCK</code></td><td>Lẽ ra phải ngủ thì trả <code>-EAGAIN</code></td><td>TC-10</td></tr>
+  <tr><td>Hành vi signal</td><td>Đang ngủ nhận signal trả <code>-ERESTARTSYS</code> (<code>EINTR</code> / tự restart)</td><td>TC-11</td></tr>
+  <tr><td>Hành vi con trỏ user sai</td><td>Trả <code>-EFAULT</code> và giữ nguyên nội dung buffer</td><td>TC-12</td></tr>
+  <tr><td>Hành vi <code>poll()</code></td><td>Báo đọc được khi có dữ liệu, ghi được khi còn chỗ trống</td><td>TC-13</td></tr>
+  <tr><td>Hành vi <code>rmmod</code></td><td>Từ chối khi còn file mở; đóng hết thì gỡ sạch không để lại node</td><td>TC-14</td></tr>
+  <tr><td>Tính đúng đắn 1</td><td>Đọc/ghi đồng thời: mỗi byte ghi được đọc đúng 1 lần (≥4W/4R, ≥60s)</td><td>TC-15, TC-16a</td></tr>
+  <tr><td>Tính đúng đắn 2</td><td>Không ngủ khi giữ spinlock / lock mà phía đánh thức cần</td><td>TC-05, TC-08, TC-15, TC-16</td></tr>
+  <tr><td>Tính đúng đắn 3</td><td><code>dmesg</code> không có oops, BUG, WARNING</td><td>TC-16</td></tr>
+  <tr><td>Kiểm chứng bộ test</td><td>Phát hiện được lỗi thật trên biến thể bỏ lock</td><td>TC-17</td></tr>
+</table>
+
+<h2>5. Kết quả kiểm thử</h2>
+<p>Toàn bộ bộ kiểm thử được chạy bằng script <code>sudo ./tests/run_tests.sh</code> trên máy ảo Ubuntu 2 CPU (kernel <code>7.0.0-48-generic</code>) ngày <code>2026-12-22</code>. Kết quả cuối cùng trả về <strong><code>OVERALL EXIT CODE: 0</code></strong> (log nguyên bản đặt ở Phụ lục).</p>
+<table>
+  <tr><th>Mã</th><th>Trạng thái</th><th>Bằng chứng từ lần chạy thực tế</th></tr>
+  <tr><td>TC-01</td><td><strong>ĐẠT</strong></td><td><code>major=239 minors=0,1</code></td></tr>
+  <tr><td>TC-02</td><td><strong>ĐẠT</strong></td><td><code>dev0 and dev1 have independent state</code></td></tr>
+  <tr><td>TC-03</td><td><strong>ĐẠT</strong></td><td><code>lseek returns ESPIPE for all whences</code></td></tr>
+  <tr><td>TC-04</td><td><strong>ĐẠT</strong></td><td><code>FIFO order and wrap-around verified (5324 bytes, cap=4096)</code></td></tr>
+  <tr><td>TC-05</td><td><strong>ĐẠT</strong></td><td><code>blocked 207ms and received exact data</code></td></tr>
+  <tr><td>TC-06</td><td><strong>ĐẠT</strong></td><td><code>immediate EOF, drain-then-EOF, and wake-on-close (202ms)</code></td></tr>
+  <tr><td>TC-07</td><td><strong>ĐẠT</strong></td><td><code>wrote 32/128 bytes and read back exact 4096 bytes</code></td></tr>
+  <tr><td>TC-08</td><td><strong>ĐẠT</strong></td><td><code>blocked 201ms on full buffer and completed</code></td></tr>
+  <tr><td>TC-09</td><td><strong>ĐẠT</strong></td><td><code>8000/8000 variable-size packets (16..64B) intact</code></td></tr>
+  <tr><td>TC-10</td><td><strong>ĐẠT</strong></td><td><code>EAGAIN on empty read and full write</code></td></tr>
+  <tr><td>TC-11</td><td><strong>ĐẠT</strong></td><td><code>read/write EINTR (no SA_RESTART) and restart (SA_RESTART)</code></td></tr>
+  <tr><td>TC-12</td><td><strong>ĐẠT</strong></td><td><code>NULL, 0x1, and cross-page fault return EFAULT with buffer intact</code></td></tr>
+  <tr><td>TC-13</td><td><strong>ĐẠT</strong></td><td><code>empty/partial/full/wake/EOF states verified</code></td></tr>
+  <tr><td>TC-14</td><td><strong>ĐẠT</strong></td><td><code>rmmod refused while /dev/sbpipe0 open</code>; đóng file gỡ sạch, mất 2 node</td></tr>
+  <tr><td>TC-15</td><td><strong>ĐẠT</strong></td><td>4W+4R, <code>60.0s</code>: ghi <code>16,204,124</code> gói (<code>1,037,063,936 B</code> ≈ <code>16.48 MiB/s</code>), đọc đủ <code>16,204,124</code> gói; <code>missing=0 dup=0 bad_len=0 bad_magic=0 bad_crc=0 w_err=0 r_err=0</code></td></tr>
+  <tr><td>TC-16a</td><td><strong>ĐẠT</strong></td><td><code>capacity=64</code>: qua toàn bộ TC-01..TC-13 và stress 5.0s (<code>970,197</code> gói / <code>62,092,608 B</code>, 0 lỗi)</td></tr>
+  <tr><td>TC-16</td><td><strong>ĐẠT</strong></td><td><code>dmesg</code> chỉ có 4 dòng <code>loaded</code>/<code>unloaded</code>; không có oops, BUG, WARNING hay Call Trace</td></tr>
+  <tr><td>TC-17</td><td><strong>ĐẠT</strong></td><td>Chạy trên <code>sbpipe_buggy.ko</code> (10s): phát hiện lỗi ở TC-09 (<code>rc=1</code>) và TC-15 (<code>rc=1</code>)</td></tr>
+</table>
+<p><strong>Trích đoạn <code>dmesg</code> (nguyên bản từ <code>logs/run_latest.log</code>):</strong></p>
+<pre>[ 2677.784131] sbpipe: loaded 2 devices at 239:0 (capacity=4096, trace=0)
+[ 2735.055258] sbpipe: unloaded
+[ 2735.078666] sbpipe: loaded 2 devices at 239:0 (capacity=64, trace=0)
+[ 2742.431000] sbpipe: unloaded</pre>
+<p>Không có test case nào không đạt trên phiên bản chính <code>sbpipe.ko</code>.</p>
+
+<h2 class="page-break">6. Một lỗi đã gặp / cố ý tạo ra (Fault Injection)</h2>
+<p>Để chứng minh bộ kiểm thử phát hiện được lỗi đồng thời thực sự, dự án kèm biến thể <code>driver/sbpipe_buggy.c</code> định nghĩa macro <code>SBPIPE_BUGGY_NOLOCK</code> trước khi <code>#include "sbpipe.c"</code>, qua đó cố ý bỏ <code>mutex_lock_interruptible(&amp;dev-&gt;lock)</code> và <code>mutex_unlock(&amp;dev-&gt;lock)</code> trong <code>sbpipe_read()</code> và <code>sbpipe_write()</code>.</p>
+<ul>
+  <li><strong>Test case phát hiện lỗi:</strong> cả <strong>TC-09</strong> (<code>atomic64</code>) và <strong>TC-15</strong> (<code>stress</code> 4W+4R trong 10s) đều <strong>FAIL</strong> khi chạy lệnh <code>sudo ./tests/run_tests.sh --buggy --stress-sec 10</code> (log lưu tại <code>logs/run_buggy_latest.log</code>).</li>
+  <li><strong>Hiện tượng quan sát được:</strong>
+<pre>       received=104/8000 errors=1 leftover=64
+[FAIL] TC-09: atomic &lt;=64B packet integrity violated
+[INFO] TC-15 (stress): dur=10.0s sent=3936988 pkt (251967232 B) read=0 pkt (251289344 B)
+       missing=3936988 dup=0 bad_len=0 bad_magic=3926396 bad_crc=0 w_err=0 r_err=0
+[FAIL] TC-15: multi-threaded stress verification failed
+--- Fault-injection results: atomic64_rc=1 stress_rc=1 ---</pre>
+  Dữ liệu gói 64 byte bị xen kẽ/lệch biên giữa các luồng ghi khiến <code>TC-09</code> chỉ giải mã đúng <code>104/8000</code> gói, còn <code>TC-15</code> mất đồng bộ luồng byte hoàn toàn (<code>bad_magic=3926396</code>, tổng byte đọc hụt <code>677,888 B</code> so với tổng byte ghi và 0 gói hợp lệ).</li>
+  <li><strong>Cách lần ra dòng mã gây lỗi:</strong> từ dấu hiệu <code>bad_magic</code> hàng loạt và mất byte (không kèm lỗi <code>-EFAULT</code> hay cảnh báo kernel), kiểm tra luồng đọc/ghi đồng thời cho thấy hai vùng tới hạn bị thiếu bảo vệ: trong <code>driver/sbpipe.c</code>, <code>sbpipe_read()</code> (dòng 145–207) và <code>sbpipe_write()</code> (dòng 232–304) đọc/sửa <code>dev-&gt;head</code>, <code>dev-&gt;tail</code>, <code>dev-&gt;count</code> và <code>dev-&gt;buf</code> cùng lúc trên 2 CPU mà không loại trừ lẫn nhau.</li>
+  <li><strong>Cách sửa:</strong> bọc toàn bộ vùng kiểm tra điều kiện, <code>copy_to_user()</code>/<code>copy_from_user()</code> và cập nhật <code>head</code>, <code>tail</code>, <code>count</code> bằng <code>mutex_lock_interruptible(&amp;dev-&gt;lock)</code> và <code>mutex_unlock(&amp;dev-&gt;lock)</code>; chỉ nhả lock trước khi gọi <code>wait_event_interruptible()</code> và khóa lại để kiểm tra lại điều kiện sau khi tỉnh dậy. Sau khi bật lại lock trên <code>sbpipe.ko</code>, cả <code>TC-09</code> lẫn <code>TC-15</code> (60s, hơn 16.2 triệu gói) đều đạt tuyệt đối với 0 lỗi.</li>
+</ul>
+
+<h2>7. Tài liệu tham khảo</h2>
+<ol>
+  <li>Jonathan Corbet, Alessandro Rubini, Greg Kroah-Hartman, <em>Linux Device Drivers, 3rd Edition</em> (chương 3, 5, 6: char drivers, concurrency, blocking I/O, poll).</li>
+  <li>Tài liệu Linux Kernel (<code>linux-headers-7.0.0-48-generic</code>): <code>include/linux/fs.h</code> (<code>stream_open</code>), <code>include/linux/mutex.h</code>, <code>include/linux/wait.h</code>, <code>include/linux/poll.h</code>.</li>
+  <li>Mã nguồn mẫu trên lớp: <code>simplebuf.c</code> (học phần ELT3297).</li>
+</ol>
+
+<div class="page-break"></div>
+<h2>Phụ lục: Log kiểm thử cuối cùng và <code>dmesg</code> (nguyên bản)</h2>
+<h3>Phụ lục A — <code>logs/run_latest.log</code> (<code>sbpipe.ko</code>, stress 60s)</h3>
+<pre>============================================================
+sbpipe test runner
+Date       : 2026-12-22T21:48:17+07:00
+Kernel     : 7.0.0-48-generic
+Arch / CPU : x86_64 / 2 CPUs
+Module     : sbpipe (/home/son1805/hoang_son/driver/sbpipe.ko)
+Capacity   : 4096
+Stress sec : 60
+Log file   : /home/son1805/hoang_son/logs/run_latest.log
+============================================================
+--- Loading sbpipe (capacity=4096) ---
+--- Running functional + concurrency + stress tests (TC-01..TC-15) ---
+[PASS] TC-01 (nodes): major=239 minors=0,1
+[PASS] TC-02 (isolation): dev0 and dev1 have independent state
+[PASS] TC-03 (stream): lseek returns ESPIPE for all whences
+[PASS] TC-04 (fifo): FIFO order and wrap-around verified (5324 bytes, cap=4096)
+[PASS] TC-05 (block_read): blocked 207ms and received exact data
+[PASS] TC-06 (eof): immediate EOF, drain-then-EOF, and wake-on-close (202ms)
+[PASS] TC-07 (partial_write): wrote 32/128 bytes and read back exact 4096 bytes
+[PASS] TC-08 (block_write): blocked 201ms on full buffer and completed
+[PASS] TC-09 (atomic64): 8000/8000 variable-size packets (16..64B) intact
+[PASS] TC-10 (nonblock): EAGAIN on empty read and full write
+[PASS] TC-11 (signal): read/write EINTR (no SA_RESTART) and restart (SA_RESTART)
+[PASS] TC-12 (efault): NULL, 0x1, and cross-page fault return EFAULT with buffer intact
+[PASS] TC-13 (poll): empty/partial/full/wake/EOF states verified
+[INFO] TC-15 (stress): dur=60.0s sent=16204124 pkt (1037063936 B) read=16204124 pkt (1037063936 B) missing=0 dup=0 bad_len=0 bad_magic=0 bad_crc=0 w_err=0 r_err=0
+[PASS] TC-15 (stress): every byte written was read exactly once (4W+4R, 60.0s)
+--- Running TC-14 (rmmod busy refusal and clean unload) ---
+[INFO] TC-14: rmmod refused while /dev/sbpipe0 open (expected)
+[PASS] TC-14 (rmmod): refused when busy, unloaded cleanly with no leftover nodes
+--- Running TC-16a (tight capacity=64 wrap-around &amp; contention check) ---
+[PASS] TC-01 (nodes): major=239 minors=0,1
+[PASS] TC-02 (isolation): dev0 and dev1 have independent state
+[PASS] TC-03 (stream): lseek returns ESPIPE for all whences
+[PASS] TC-04 (fifo): FIFO order and wrap-around verified (82 bytes, cap=64)
+[PASS] TC-05 (block_read): blocked 205ms and received exact data
+[PASS] TC-06 (eof): immediate EOF, drain-then-EOF, and wake-on-close (217ms)
+[PASS] TC-07 (partial_write): wrote 32/128 bytes and read back exact 64 bytes
+[PASS] TC-08 (block_write): blocked 202ms on full buffer and completed
+[PASS] TC-09 (atomic64): 8000/8000 variable-size packets (16..64B) intact
+[PASS] TC-10 (nonblock): EAGAIN on empty read and full write
+[PASS] TC-11 (signal): read/write EINTR (no SA_RESTART) and restart (SA_RESTART)
+[PASS] TC-12 (efault): NULL, 0x1, and cross-page fault return EFAULT with buffer intact
+[PASS] TC-13 (poll): empty/partial/full/wake/EOF states verified
+[INFO] TC-15 (stress): dur=5.0s sent=970197 pkt (62092608 B) read=970197 pkt (62092608 B) missing=0 dup=0 bad_len=0 bad_magic=0 bad_crc=0 w_err=0 r_err=0
+[PASS] TC-15 (stress): every byte written was read exactly once (4W+4R, 5.0s)
+[PASS] TC-16a (capacity=64): passed
+--- Checking dmesg for oops / BUG / WARNING (TC-16) ---
+=== RAW DMESG (new lines) ===
+[ 2677.784131] sbpipe: loaded 2 devices at 239:0 (capacity=4096, trace=0)
+[ 2735.055258] sbpipe: unloaded
+[ 2735.078666] sbpipe: loaded 2 devices at 239:0 (capacity=64, trace=0)
+[ 2742.431000] sbpipe: unloaded
+=== END RAW DMESG ===
+[PASS] TC-16 (dmesg): no oops, BUG, or WARNING detected
+============================================================
+OVERALL EXIT CODE: 0
+============================================================</pre>
+
+<h3>Phụ lục B — <code>logs/run_buggy_latest.log</code> (<code>sbpipe_buggy.ko</code>, fault-injection 10s)</h3>
+<pre>============================================================
+sbpipe test runner
+Date       : 2026-12-22T21:38:02+07:00
+Kernel     : 7.0.0-48-generic
+Arch / CPU : x86_64 / 2 CPUs
+Module     : sbpipe_buggy (/home/son1805/hoang_son/driver/sbpipe_buggy.ko)
+Capacity   : 4096
+Stress sec : 10
+Log file   : /home/son1805/hoang_son/logs/run_buggy_latest.log
+============================================================
+--- Loading sbpipe_buggy (capacity=4096) ---
+--- Fault-injection run (TC-17): expecting test failure on NO-LOCK build ---
+       received=104/8000 errors=1 leftover=64
+[FAIL] TC-09: atomic &lt;=64B packet integrity violated
+[INFO] TC-15 (stress): dur=10.0s sent=3936988 pkt (251967232 B) read=0 pkt (251289344 B) missing=3936988 dup=0 bad_len=0 bad_magic=3926396 bad_crc=0 w_err=0 r_err=0
+[FAIL] TC-15: multi-threaded stress verification failed
+--- Fault-injection results: atomic64_rc=1 stress_rc=1 ---
+[PASS] TC-17 (fault_injection): test suite successfully detected concurrency bug!
+--- Checking dmesg for oops / BUG / WARNING (TC-16) ---
+=== RAW DMESG (new lines) ===
+[ 2110.793544] sbpipe_buggy: loaded FAULT-INJECTION build (NO LOCK)
+[ 2110.793549] sbpipe: loaded 2 devices at 239:0 (capacity=4096, trace=0)
+[ 2120.254392] sbpipe: unloaded
+=== END RAW DMESG ===
+[PASS] TC-16 (dmesg): no oops, BUG, or WARNING detected
+============================================================
+OVERALL EXIT CODE: 0
+============================================================</pre>
+
+</body>
+</html>

@@ -1,0 +1,28 @@
+============================================================
+sbpipe test runner
+Date       : 2026-12-22T21:38:02+07:00
+Kernel     : 7.0.0-48-generic
+Arch / CPU : x86_64 / 2 CPUs
+Module     : sbpipe_buggy (/home/son1805/hoang_son/driver/sbpipe_buggy.ko)
+Capacity   : 4096
+Stress sec : 10
+Log file   : /home/son1805/hoang_son/logs/run_buggy_latest.log
+============================================================
+--- Loading sbpipe_buggy (capacity=4096) ---
+--- Fault-injection run (TC-17): expecting test failure on NO-LOCK build ---
+       received=104/8000 errors=1 leftover=64
+[FAIL] TC-09: atomic <=64B packet integrity violated
+[INFO] TC-15 (stress): dur=10.0s sent=3936988 pkt (251967232 B) read=0 pkt (251289344 B) missing=3936988 dup=0 bad_len=0 bad_magic=3926396 bad_crc=0 w_err=0 r_err=0
+[FAIL] TC-15: multi-threaded stress verification failed
+--- Fault-injection results: atomic64_rc=1 stress_rc=1 ---
+[PASS] TC-17 (fault_injection): test suite successfully detected concurrency bug!
+--- Checking dmesg for oops / BUG / WARNING (TC-16) ---
+=== RAW DMESG (new lines) ===
+[ 2110.793544] sbpipe_buggy: loaded FAULT-INJECTION build (NO LOCK)
+[ 2110.793549] sbpipe: loaded 2 devices at 239:0 (capacity=4096, trace=0)
+[ 2120.254392] sbpipe: unloaded
+=== END RAW DMESG ===
+[PASS] TC-16 (dmesg): no oops, BUG, or WARNING detected
+============================================================
+OVERALL EXIT CODE: 0
+============================================================

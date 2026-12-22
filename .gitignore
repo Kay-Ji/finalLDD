@@ -1,0 +1,24 @@
+# Kernel build artifacts
+*.ko
+*.o
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+*.order
+*.symvers
+.tmp_versions/
+modules.order
+Module.symvers
+.cache.mk
+
+# Test binaries
+tests/test_sbpipe
+
+# Temporary files
+*.swp
+*~
+.DS_Store
+
+# Generated PDF (keep source; remove this line if you want to track PDF)
+# docs/report.pdf
